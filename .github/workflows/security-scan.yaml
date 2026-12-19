@@ -1,0 +1,142 @@
+name: Security scan
+# Scans the published images of the current release (the version in
+# ebusd/config.yaml on main) for known vulnerabilities with Trivy.
+#
+# Published images are never rebuilt (build-app.yaml skips existing versions),
+# so security fixes in the Debian base image only reach users with a new
+# release. When this scan finds HIGH or CRITICAL vulnerabilities that already
+# have a fix, it opens an issue (one per version, updated on later runs) as a
+# reminder to make a patch release. When the findings are gone, it closes it.
+#
+# Trivy is installed from its GitHub release with a pinned checksum instead of
+# aquasecurity/trivy-action, whose tags were rewritten with malicious code in
+# March 2026 (CVE-2026-33634). Dependabot does not update it: to update, take
+# the new version and the sha256 of trivy_<v>_Linux-64bit.tar.gz from
+# trivy_<v>_checksums.txt of the release. The vulnerability database is
+# downloaded fresh on every run.
+
+on:
+  schedule:
+    - cron: "41 5 * * 2" # weekly, Tuesday
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan
+  cancel-in-progress: false
+
+env:
+  TRIVY_VERSION: "0.77.0"
+  TRIVY_SHA256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+
+jobs:
+  scan:
+    name: Scan published images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write # open, update and close the report issue
+      packages: read # pull the images from ghcr.io
+    steps:
+      - name: ⤵️ Check out code from GitHub
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Install Trivy
+        run: |
+          tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$tarball"
+          echo "$TRIVY_SHA256  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/trivy"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/trivy" trivy
+          echo "$RUNNER_TEMP/trivy" >> "$GITHUB_PATH"
+
+      - name: Scan images
+        id: scan
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          trivy --version
+          version=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' ebusd/config.yaml)
+          image=$(sed -n 's/^image: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' ebusd/config.yaml)
+          [ -n "$version" ] && [ -n "$image" ] || { echo "::error::version or image missing in config.yaml"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          for arch in amd64 aarch64; do
+            ref="${image/\{arch\}/$arch}:$version"
+            echo "::group::$ref"
+            trivy image --image-src remote --scanners vuln \
+              --severity HIGH,CRITICAL --ignore-unfixed \
+              --format json --output "$RUNNER_TEMP/$arch.json" "$ref"
+            echo "::endgroup::"
+          done
+
+          # one row per vulnerability and package, with the architectures it is in
+          jq -rs '
+            [ to_entries[] as $a
+              | ($a.key | if . == 0 then "amd64" else "aarch64" end) as $arch
+              | $a.value.Results[]? | .Vulnerabilities[]?
+              | {id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion,
+                 fixed: .FixedVersion, severity: .Severity, title: (.Title // ""),
+                 url: (.PrimaryURL // ""), arch: $arch} ]
+            | group_by([.id, .pkg])
+            | map(.[0] + {arch: (map(.arch) | unique | join(", "))})
+            | sort_by(if .severity == "CRITICAL" then 0 else 1 end, .pkg, .id)
+            | .[]
+            | "| \(.severity) | \(if .url != "" then "[\(.id)](\(.url))" else .id end) | \(.pkg) | \(.installed) | \(.fixed) | \(.arch) | \(.title | gsub("\\|"; "/") | .[0:100]) |"
+          ' "$RUNNER_TEMP/amd64.json" "$RUNNER_TEMP/aarch64.json" > "$RUNNER_TEMP/rows.md"
+
+          count=$(wc -l < "$RUNNER_TEMP/rows.md")
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          {
+            echo "The published images of **$version** contain $count HIGH or CRITICAL vulnerabilities that are fixed in newer packages (scan of $(date -u +%F), [run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID))."
+            echo
+            echo "Published images are never rebuilt, so the fixes only reach users with a new release: a patch release (Actions → Prepare release) builds the images on the current Debian base image and packages."
+            echo
+            echo "| Severity | Vulnerability | Package | Installed | Fixed in | Arch | Title |"
+            echo "|---|---|---|---|---|---|---|"
+            cat "$RUNNER_TEMP/rows.md"
+          } > "$RUNNER_TEMP/report.md"
+          if [ "$count" -gt 0 ]; then
+            cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No fixable HIGH or CRITICAL vulnerabilities in $version." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.scan.outputs.version }}
+          COUNT: ${{ steps.scan.outputs.count }}
+        run: |
+          label="security"
+          title="Security: fixable vulnerabilities in the $VERSION images"
+          gh label create "$label" --color B60205 \
+            --description "Vulnerabilities found by the weekly security scan" 2>/dev/null || true
+
+          # open report issues of this workflow (any version)
+          issues=$(gh issue list --state open --label "$label" --json number,title \
+            --jq '.[] | select(.title | startswith("Security: fixable vulnerabilities in the ")) | "\(.number)\t\(.title)"')
+          current=$(printf '%s\n' "$issues" | awk -F'\t' -v t="$title" '$2 == t {print $1}')
+
+          # issues for older versions are done once a newer version is released
+          printf '%s\n' "$issues" | awk -F'\t' -v t="$title" 'NF && $2 != t {print $1}' | while read -r n; do
+            gh issue close "$n" --comment "Superseded: $VERSION is released, see the latest scan."
+          done
+
+          if [ "$COUNT" -gt 0 ]; then
+            if [ -n "$current" ]; then
+              gh issue edit "$current" --body-file "$RUNNER_TEMP/report.md"
+              echo "Updated #$current"
+            else
+              gh issue create --title "$title" --label "$label" --body-file "$RUNNER_TEMP/report.md"
+            fi
+          elif [ -n "$current" ]; then
+            gh issue close "$current" --comment "The latest scan finds no fixable HIGH or CRITICAL vulnerabilities in $VERSION anymore."
+          fi

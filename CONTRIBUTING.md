@@ -70,6 +70,14 @@ problems before a release.
   does the rest.
 - **ebusd updates:** `update-ebusd.yml` checks weekly for a new ebusd release and opens a
   PR against `next` once its Docker images are published.
+- **Security fixes:** `security-scan.yaml` scans the images of the current release weekly
+  with Trivy. Published images are never rebuilt, so when it finds HIGH or CRITICAL
+  vulnerabilities that have a fix (mostly Debian packages), it opens an issue with the
+  label `security`: make a patch release to ship the fixes. The issue is updated by later
+  scans and closed once the findings are gone or a newer version is released.
+- **Actions** are pinned to commit SHAs (version in a comment); Dependabot updates both.
+  Trivy itself is pinned by version and checksum in `security-scan.yaml` and is updated by
+  hand.
 
 Dependabot, scheduled workflows and the **Run workflow** button use the workflow files on
 `main`, so changes to them take effect with the next release. The first release with this

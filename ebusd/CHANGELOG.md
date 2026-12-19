@@ -1,3 +1,9 @@
+# Unreleased
+
+## App Changes
+* Weekly security scan of the published images: when known vulnerabilities with a fix are found (e.g. in Debian packages), an issue is opened as a reminder for a patch release, because published images are never rebuilt
+* GitHub Actions in the build workflows are pinned to commit SHAs
+
 # 26.1.11 (2026-12-19)
 
 ## Features
