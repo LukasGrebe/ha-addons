@@ -1,3 +1,8 @@
+# Unreleased
+
+## App Changes
+* If the MQTT broker is not available when the app starts (e.g. it is still starting at boot), the app now checks again up to 3 times, 10 seconds apart, before it starts ebusd. Until now it checked once, and ebusd then ran without MQTT until the next restart. Without a broker and without `--mqtthost`, ebusd starts 30 seconds later than before
+
 # 26.1.11 (2026-12-19)
 
 ## Features

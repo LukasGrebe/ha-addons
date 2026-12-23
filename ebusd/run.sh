@@ -56,10 +56,27 @@ fi
 # ---------------------------------------------------------------------------
 # MQTT credentials — sourced from HA Supervisor MQTT service unless the user
 # has already supplied --mqtthost manually (external broker case).
+# The broker may still be starting, e.g. at boot, and ebusd only gets its MQTT
+# settings at startup. So retry a few times before starting without MQTT.
 # ---------------------------------------------------------------------------
+_mqtt_retries=3
+_mqtt_retry_delay=${MQTT_RETRY_DELAY:-10}  # seconds; shortened by the end-to-end tests
+
+wait_for_mqtt_service() {
+    local _retry
+    for (( _retry = 1; _retry <= _mqtt_retries; _retry++ )); do
+        if bashio::services.available 'mqtt'; then
+            return 0
+        fi
+        bashio::log.info "MQTT service not available yet, retry ${_retry}/${_mqtt_retries} in ${_mqtt_retry_delay}s, before ebusd starts."
+        sleep "$_mqtt_retry_delay"
+    done
+    bashio::services.available 'mqtt'
+}
+
 if printf '%s' "$_user_opts" | grep -q -- '--mqtthost'; then
     bashio::log.info "Custom --mqtthost found in commandline_options — skipping Supervisor MQTT credentials."
-elif bashio::services.available 'mqtt'; then
+elif wait_for_mqtt_service; then
     ebusd_args+=(
         "--mqtthost=$(bashio::services mqtt 'host')"
         "--mqttport=$(bashio::services mqtt 'port')"
@@ -67,7 +84,7 @@ elif bashio::services.available 'mqtt'; then
         "--mqttpass=$(bashio::services mqtt 'password')"
     )
 else
-    bashio::log.warning "MQTT service not available via Supervisor and no --mqtthost in commandline_options. MQTT disabled unless --mqtthost is supplied manually."
+    bashio::log.warning "MQTT service not available via Supervisor and no --mqtthost in commandline_options. MQTT stays disabled until the app is restarted with the broker running, or --mqtthost is supplied manually."
 fi
 
 # ---------------------------------------------------------------------------
