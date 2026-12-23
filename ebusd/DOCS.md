@@ -91,6 +91,10 @@ When the [HA App: Mosquitto broker](https://github.com/home-assistant/addons/tre
 host, port, username and password from the Supervisor and passes them to ebusd as
 `--mqtthost`, `--mqttport`, `--mqttuser`, `--mqttpass`. No manual configuration is needed.
 
+If the broker is not available yet (e.g. at boot), the addon checks again up to 3 times, 10 seconds
+apart, before it starts ebusd. If there is still no broker after 30 seconds, ebusd starts without
+MQTT. Once the broker is running, restart the addon to enable MQTT.
+
 ### Using an external MQTT broker or disabeling auto configuration
 
 To connect to a broker other than the HA Mosquitto addon, add `--mqtthost=` to
@@ -472,7 +476,8 @@ The addon logs its decisions at startup. Here is what each message means:
 | `Custom --mqttint found … skipping auto seeding` | You supplied `--mqttint=` yourself; seeding and auto `--mqttjson` are skipped |
 | `mqtt-hassio.cfg exists … seed_mqtt_cfg is false … no --mqttint` | File is present but unused — add `--mqttint=` or re-enable seeding |
 | `Custom --mqtthost found … skipping Supervisor MQTT credentials` | External broker detected via `--mqtthost` in `commandline_options` |
-| `MQTT service not available … no --mqtthost` | [Mosquitto App](https://github.com/home-assistant/addons/tree/master/mosquitto) not running and no manual `--mqtthost` — MQTT is disabled |
+| `MQTT service not available yet, retry …` | The broker is not available yet; ebusd starts once it is, or after the last retry |
+| `MQTT service not available … no --mqtthost` | [Mosquitto App](https://github.com/home-assistant/addons/tree/master/mosquitto) not running after 3 retries and no manual `--mqtthost` — MQTT is disabled until the addon is restarted |
 | `--configpath=… contains no CSV files` | Local configpath has no files ebusd can load; check the path |
 | `Did you mean …?` | Addon found CSV files in a nearby directory and suggests an alternative |
 | `--configpath ends in '…' but --configlang=…` | Language folder and `--configlang` don't match — loading one language's files while asking for another language's inline translations |

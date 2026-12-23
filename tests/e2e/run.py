@@ -115,7 +115,7 @@ class AppTestCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.addCleanup(docker, "rm", "-f", CONTAINER, check=False)
 
-    def start_app(self, options, mqtt=None, pty=False):
+    def start_app(self, options, mqtt=None, pty=False, mqtt_retry_delay=0):
         options = {"seed_mqtt_cfg": False, "commandline_options": BASE_OPTIONS, **options}
         options = {key: value for key, value in options.items() if value is not None}
         with open(os.path.join(self.tmp, "data/options.json"), "w") as file:
@@ -123,7 +123,8 @@ class AppTestCase(unittest.TestCase):
         self.supervisor.options = options
         self.supervisor.mqtt = mqtt
         args = ["run", "-d", "--name", CONTAINER, "--network", "host",
-                "--add-host", "supervisor:127.0.0.1", "-e", "SUPERVISOR_TOKEN=e2e"]
+                "--add-host", "supervisor:127.0.0.1", "-e", "SUPERVISOR_TOKEN=e2e",
+                "-e", f"MQTT_RETRY_DELAY={mqtt_retry_delay}"]
         for folder, mode in MOUNTS.items():
             os.makedirs(os.path.join(self.tmp, folder), exist_ok=True)
             args += ["-v", f"{self.tmp}/{folder}:/{folder}:{mode}"]
@@ -288,6 +289,9 @@ class SqliteLog(AppTestCase):
 
 
 class Mqtt(AppTestCase):
+    SERVICE = {"host": "127.0.0.1", "port": 1883, "ssl": False, "protocol": "3.1.1",
+               "username": "e2e-user", "password": "e2e-secret"}
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -302,9 +306,7 @@ class Mqtt(AppTestCase):
     def test_supervisor_broker_and_seeding(self):
         bus = TcpAdapter()
         self.addCleanup(bus.stop)
-        mqtt = {"host": "127.0.0.1", "port": 1883, "ssl": False, "protocol": "3.1.1",
-                "username": "e2e-user", "password": "e2e-secret"}
-        self.start_app({"seed_mqtt_cfg": True, "network_device": f"enh:127.0.0.1:{bus.port}"}, mqtt=mqtt)
+        self.start_app({"seed_mqtt_cfg": True, "network_device": f"enh:127.0.0.1:{bus.port}"}, mqtt=self.SERVICE)
         self.wait_log(r"Seeding default mqtt-hassio.cfg")
         line = self.wait_log(r"ebusd --foreground ")
         for arg in ("--mqtthost=127.0.0.1", "--mqttport=1883", "--mqttuser=<redacted>",
@@ -316,10 +318,19 @@ class Mqtt(AppTestCase):
         self.assertEqual(running, "true")
         self.assertNotIn("e2e-secret", self.logs())
 
+    def test_broker_available_after_start(self):
+        self.start_app({}, mqtt_retry_delay=5)
+        self.wait_log(r"MQTT service not available yet, retry 1/3 in 5s")
+        self.assertNotIn("ebusd --foreground", self.logs())
+        self.supervisor.mqtt = self.SERVICE
+        self.assertIn("--mqtthost=127.0.0.1", self.wait_log(r"ebusd --foreground "))
+        self.assertNotIn("MQTT service not available via Supervisor", self.logs())
+
 
 class Startup(AppTestCase):
     def test_defaults_only(self):
         self.start_app({"commandline_options": None})
+        self.wait_log(r"MQTT service not available yet, retry 3/3")
         self.wait_log(r"MQTT service not available via Supervisor")
         self.wait_log(r"No device configured")
         self.wait_log(r"No commandline_options set")
